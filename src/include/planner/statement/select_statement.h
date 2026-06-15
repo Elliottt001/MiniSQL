@@ -36,6 +36,18 @@ class SelectStatement : public AbstractStatement {
         where_ = MakePredicate(ast->child_, table_name_, &column_in_condition_, &has_or);
         break;
       }
+      case kNodeJoin: {
+        join_node_ = ast;
+        break;
+      }
+      case kNodeGroupBy: {
+        group_by_node_ = ast;
+        break;
+      }
+      case kNodeOrderBy: {
+        order_by_node_ = ast;
+        break;
+      }
       default:
         throw std::logic_error("the ast_type is not supported in planner yet");
     }
@@ -79,6 +91,11 @@ class SelectStatement : public AbstractStatement {
 
   /** Bound WHERE clause. */
   AbstractExpressionRef where_ = nullptr;
+
+  /** Optional clauses captured as raw AST pointers, resolved later in Planner. */
+  pSyntaxNode join_node_ = nullptr;
+  pSyntaxNode group_by_node_ = nullptr;
+  pSyntaxNode order_by_node_ = nullptr;
 
   std::string ToString() const override {
     std::stringstream sstream;

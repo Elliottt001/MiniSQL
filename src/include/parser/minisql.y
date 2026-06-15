@@ -17,6 +17,7 @@
 %token <syntax_node> ON FROM WHERE INTO SET VALUES PRIMARY KEY UNIQUE
 %token <syntax_node> CHAR INT FLOAT AND OR NOT IS FLAGNULL
 %token <syntax_node> IDENTIFIER STRING NUMBER EQ NE LE GE
+%token <syntax_node> ORDER BY ASC DESC GROUP JOIN INNER
 
 %type <syntax_node> start sql
 %type <syntax_node> sql_create_database sql_drop_database sql_show_databases sql_use_database
@@ -28,6 +29,8 @@
 %type <syntax_node> connector where_conditions where_condition
 %type <syntax_node> sql_insert sql_delete sql_update update_values update_value
 %type <syntax_node> sql_quit sql_exec_file
+%type <syntax_node> order_by_clause order_by_items order_by_item
+%type <syntax_node> group_by_clause join_clause select_select_tail
 
 %%
 
@@ -196,18 +199,96 @@ sql_show_indexes:
   ;
 
 sql_select:
-  SELECT select_columns FROM IDENTIFIER {
+  SELECT select_columns FROM IDENTIFIER select_select_tail {
     $$ = CreateSyntaxNode(kNodeSelect, NULL);
     SyntaxNodeAddChildren($$, $2);
     SyntaxNodeAddChildren($$, $4);
+    if ($5 != NULL) {
+      /* attach optional clauses as siblings of the table-name node */
+      SyntaxNodeAddSibling($4, $5);
+    }
   }
-  | SELECT select_columns FROM IDENTIFIER WHERE where_conditions {
-    $$ = CreateSyntaxNode(kNodeSelect, NULL);
+  ;
+
+/* the tail is a chain of optional JOIN / WHERE / GROUP BY / ORDER BY clauses,
+ * each siblinged in encounter order. */
+select_select_tail:
+  /* empty */ { $$ = NULL; }
+  | join_clause select_select_tail {
+    $$ = $1;
+    if ($2 != NULL) SyntaxNodeAddSibling($$, $2);
+  }
+  | WHERE where_conditions select_select_tail {
+    $$ = CreateSyntaxNode(kNodeConditions, NULL);
+    SyntaxNodeAddChildren($$, $2);
+    if ($3 != NULL) SyntaxNodeAddSibling($$, $3);
+  }
+  | group_by_clause select_select_tail {
+    $$ = $1;
+    if ($2 != NULL) SyntaxNodeAddSibling($$, $2);
+  }
+  | order_by_clause select_select_tail {
+    $$ = $1;
+    if ($2 != NULL) SyntaxNodeAddSibling($$, $2);
+  }
+  ;
+
+join_clause:
+  INNER JOIN IDENTIFIER ON IDENTIFIER '.' IDENTIFIER EQ IDENTIFIER '.' IDENTIFIER {
+    $$ = CreateSyntaxNode(kNodeJoin, "inner");
+    /* children: right_table, left_table_qual, left_col, right_table_qual, right_col */
+    SyntaxNodeAddChildren($$, $3);
+    SyntaxNodeAddChildren($$, $5);
+    SyntaxNodeAddChildren($$, $7);
+    SyntaxNodeAddChildren($$, $9);
+    SyntaxNodeAddChildren($$, $11);
+  }
+  | JOIN IDENTIFIER ON IDENTIFIER '.' IDENTIFIER EQ IDENTIFIER '.' IDENTIFIER {
+    $$ = CreateSyntaxNode(kNodeJoin, "inner");
     SyntaxNodeAddChildren($$, $2);
     SyntaxNodeAddChildren($$, $4);
-    pSyntaxNode condition_node = CreateSyntaxNode(kNodeConditions, NULL);
-    SyntaxNodeAddChildren(condition_node, $6);
-    SyntaxNodeAddChildren($$, condition_node);
+    SyntaxNodeAddChildren($$, $6);
+    SyntaxNodeAddChildren($$, $8);
+    SyntaxNodeAddChildren($$, $10);
+  }
+  ;
+
+group_by_clause:
+  GROUP BY IDENTIFIER {
+    $$ = CreateSyntaxNode(kNodeGroupBy, NULL);
+    SyntaxNodeAddChildren($$, $3);
+  }
+  ;
+
+order_by_clause:
+  ORDER BY order_by_items {
+    $$ = CreateSyntaxNode(kNodeOrderBy, NULL);
+    SyntaxNodeAddChildren($$, $3);
+  }
+  ;
+
+order_by_items:
+  order_by_item ',' order_by_items {
+    $$ = $1;
+    SyntaxNodeAddSibling($$, $3);
+  }
+  | order_by_item {
+    $$ = $1;
+  }
+  ;
+
+order_by_item:
+  IDENTIFIER {
+    $$ = CreateSyntaxNode(kNodeOrderByItem, "asc");
+    SyntaxNodeAddChildren($$, $1);
+  }
+  | IDENTIFIER ASC {
+    $$ = CreateSyntaxNode(kNodeOrderByItem, "asc");
+    SyntaxNodeAddChildren($$, $1);
+  }
+  | IDENTIFIER DESC {
+    $$ = CreateSyntaxNode(kNodeOrderByItem, "desc");
+    SyntaxNodeAddChildren($$, $1);
   }
   ;
 

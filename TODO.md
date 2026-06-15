@@ -173,4 +173,4 @@
 - [x] B.3 Recovery（WAL / Checkpoint，对应 `test/recovery`、`src/include/recovery`）
 - [x] B.4 并发控制（对应 `src/concurrency`、`test/concurrency`）
 - [x] B.5 ClockReplacer 替代 LRU（头文件 `src/include/buffer/clock_replacer.h` 已留位）
-- [ ] B.6 更多 SQL 子集：`ORDER BY` / `GROUP BY` / `JOIN`
+- [x] B.6 更多 SQL 子集：`ORDER BY` / `GROUP BY` / `JOIN`

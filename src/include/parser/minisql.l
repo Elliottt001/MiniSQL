@@ -205,6 +205,41 @@ LD    {L}|{D}
   return FLAGNULL;
 }
 
+"order" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return ORDER;
+}
+
+"by" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return BY;
+}
+
+"asc" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return ASC;
+}
+
+"desc" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return DESC;
+}
+
+"group" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return GROUP;
+}
+
+"join" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return JOIN;
+}
+
+"inner" {
+  MinisqlParserMovePos(yylineno, yytext);
+  return INNER;
+}
+
 {L}{LD}*  {
   MinisqlParserMovePos(yylineno, yytext);
   yylval.syntax_node = CreateSyntaxNode(kNodeIdentifier, yytext);
@@ -246,6 +281,11 @@ LD    {L}|{D}
 "," {
   MinisqlParserMovePos(yylineno, yytext);
   return (',');
+}
+
+"." {
+  MinisqlParserMovePos(yylineno, yytext);
+  return ('.');
 }
 
 "*" {

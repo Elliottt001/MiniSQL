@@ -10,9 +10,12 @@
 
 #include "common/result_writer.h"
 #include "executor/executors/delete_executor.h"
+#include "executor/executors/distinct_executor.h"
 #include "executor/executors/index_scan_executor.h"
 #include "executor/executors/insert_executor.h"
+#include "executor/executors/nested_loop_join_executor.h"
 #include "executor/executors/seq_scan_executor.h"
+#include "executor/executors/sort_executor.h"
 #include "executor/executors/update_executor.h"
 #include "executor/executors/values_executor.h"
 #include "glog/logging.h"
@@ -77,6 +80,22 @@ std::unique_ptr<AbstractExecutor> ExecuteEngine::CreateExecutor(ExecuteContext *
     }
     case PlanType::Values: {
       return std::make_unique<ValuesExecutor>(exec_ctx, dynamic_cast<const ValuesPlanNode *>(plan.get()));
+    }
+    case PlanType::Sort: {
+      auto sort_plan = dynamic_cast<const SortPlanNode *>(plan.get());
+      auto child = CreateExecutor(exec_ctx, sort_plan->GetChildPlan());
+      return std::make_unique<SortExecutor>(exec_ctx, sort_plan, std::move(child));
+    }
+    case PlanType::Distinct: {
+      auto dist_plan = dynamic_cast<const DistinctPlanNode *>(plan.get());
+      auto child = CreateExecutor(exec_ctx, dist_plan->GetChildPlan());
+      return std::make_unique<DistinctExecutor>(exec_ctx, dist_plan, std::move(child));
+    }
+    case PlanType::NestedLoopJoin: {
+      auto join_plan = dynamic_cast<const NestedLoopJoinPlanNode *>(plan.get());
+      auto l = CreateExecutor(exec_ctx, join_plan->GetLeftPlan());
+      auto r = CreateExecutor(exec_ctx, join_plan->GetRightPlan());
+      return std::make_unique<NestedLoopJoinExecutor>(exec_ctx, join_plan, std::move(l), std::move(r));
     }
     default:
       throw std::logic_error("Unsupported plan type.");
@@ -166,7 +185,9 @@ dberr_t ExecuteEngine::Execute(pSyntaxNode ast) {
   std::stringstream ss;
   ResultWriter writer(ss);
 
-  if (planner.plan_->GetType() == PlanType::SeqScan || planner.plan_->GetType() == PlanType::IndexScan) {
+  if (planner.plan_->GetType() == PlanType::SeqScan || planner.plan_->GetType() == PlanType::IndexScan ||
+      planner.plan_->GetType() == PlanType::Sort || planner.plan_->GetType() == PlanType::Distinct ||
+      planner.plan_->GetType() == PlanType::NestedLoopJoin) {
     auto schema = planner.plan_->OutputSchema();
     auto num_of_columns = schema->GetColumnCount();
     if (!result_set.empty()) {

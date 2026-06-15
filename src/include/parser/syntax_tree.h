@@ -43,7 +43,11 @@ typedef enum {
   kNodeIndexType,            /** type of index */
   kNodeTrxBegin,             /** begin recovery command */
   kNodeTrxCommit,            /** commit recovery command */
-  kNodeTrxRollback           /** rollback recovery command */
+  kNodeTrxRollback,          /** rollback recovery command */
+  kNodeOrderBy,              /** order by clause */
+  kNodeOrderByItem,          /** one order key, val_ = "asc" or "desc" */
+  kNodeGroupBy,              /** group by clause */
+  kNodeJoin                  /** inner join clause, val_ = "inner" */
 } SyntaxNodeType;
 
 /**

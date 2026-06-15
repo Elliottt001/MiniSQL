@@ -171,6 +171,14 @@ const char *GetSyntaxNodeTypeStr(SyntaxNodeType type) {
       return "kNodeTrxCommit";
     case kNodeTrxRollback:
       return "kNodeTrxRollback";
+    case kNodeOrderBy:
+      return "kNodeOrderBy";
+    case kNodeOrderByItem:
+      return "kNodeOrderByItem";
+    case kNodeGroupBy:
+      return "kNodeGroupBy";
+    case kNodeJoin:
+      return "kNodeJoin";
     default:
       return "error type";
   }

@@ -23,6 +23,7 @@ enum class PlanType {
   Limit,
   Distinct,
   NestedLoopJoin,
+  Sort,
 };
 
 class AbstractPlanNode;
