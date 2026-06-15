@@ -14,6 +14,8 @@
 #include "concurrency/txn.h"
 #include "recovery/log_manager.h"
 
+class TablespaceRegistry;
+
 class CatalogMeta {
   friend class CatalogManager;
 
@@ -72,7 +74,7 @@ class CatalogMeta {
 class CatalogManager {
  public:
   explicit CatalogManager(BufferPoolManager *buffer_pool_manager, LockManager *lock_manager, LogManager *log_manager,
-                          bool init);
+                          bool init, TablespaceRegistry *tablespace_registry = nullptr);
 
   ~CatalogManager();
 
@@ -109,6 +111,10 @@ class CatalogManager {
   [[maybe_unused]] BufferPoolManager *buffer_pool_manager_;
   [[maybe_unused]] LockManager *lock_manager_;
   [[maybe_unused]] LogManager *log_manager_;
+  // When non-null, every newly created table/index is hosted in its own
+  // file (B.1 dedicated tablespace). The catalog metadata always lives in
+  // `buffer_pool_manager_` regardless of this flag.
+  TablespaceRegistry *tablespace_registry_;
   CatalogMeta *catalog_meta_;
   std::atomic<table_id_t> next_table_id_;
   std::atomic<index_id_t> next_index_id_;

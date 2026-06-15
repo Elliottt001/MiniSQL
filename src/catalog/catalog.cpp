@@ -1,5 +1,7 @@
 #include "catalog/catalog.h"
 
+#include "storage/tablespace_registry.h"
+
 void CatalogMeta::SerializeTo(char *buf) const {
   ASSERT(GetSerializedSize() <= PAGE_SIZE, "Failed to serialize catalog metadata to disk.");
   MACH_WRITE_UINT32(buf, CATALOG_METADATA_MAGIC_NUM);
@@ -60,10 +62,11 @@ uint32_t CatalogMeta::GetSerializedSize() const {
 CatalogMeta::CatalogMeta() {}
 
 CatalogManager::CatalogManager(BufferPoolManager *buffer_pool_manager, LockManager *lock_manager,
-                               LogManager *log_manager, bool init)
+                               LogManager *log_manager, bool init, TablespaceRegistry *tablespace_registry)
     : buffer_pool_manager_(buffer_pool_manager),
       lock_manager_(lock_manager),
       log_manager_(log_manager),
+      tablespace_registry_(tablespace_registry),
       next_table_id_(0),
       next_index_id_(0) {
   if (init) {
@@ -103,7 +106,10 @@ dberr_t CatalogManager::CreateTable(const string &table_name, TableSchema *schem
   table_id_t new_table_id = catalog_meta_->GetNextTableId();
   // Deep-copy the schema so the catalog owns its own copy.
   TableSchema *owned_schema = TableSchema::DeepCopySchema(schema);
-  TableHeap *table_heap = TableHeap::Create(buffer_pool_manager_, owned_schema, txn, log_manager_, lock_manager_);
+  BufferPoolManager *table_bpm = (tablespace_registry_ != nullptr)
+                                     ? tablespace_registry_->AcquireTableSpace(new_table_id, /*fresh=*/true)
+                                     : buffer_pool_manager_;
+  TableHeap *table_heap = TableHeap::Create(table_bpm, owned_schema, txn, log_manager_, lock_manager_);
   page_id_t root_page_id = table_heap->GetFirstPageId();
 
   // Build metadata.
@@ -198,7 +204,10 @@ dberr_t CatalogManager::CreateIndex(const std::string &table_name, const string 
   buffer_pool_manager_->UnpinPage(meta_page_id, true);
 
   IndexInfo *info = IndexInfo::Create();
-  info->Init(index_meta, table_info, buffer_pool_manager_);
+  BufferPoolManager *index_bpm = (tablespace_registry_ != nullptr)
+                                     ? tablespace_registry_->AcquireIndexSpace(new_index_id, /*fresh=*/true)
+                                     : buffer_pool_manager_;
+  info->Init(index_meta, table_info, index_bpm);
 
   // Populate the index from existing rows in the table.
   Schema *key_schema = info->GetIndexKeySchema();
@@ -301,6 +310,11 @@ dberr_t CatalogManager::DropTable(table_id_t table_id) {
   }
   delete info;
   tables_.erase(table_id);
+  // Tear down the dedicated tablespace AFTER the TableInfo (and its heap)
+  // are gone so the BPM destructor can still flush.
+  if (tablespace_registry_ != nullptr) {
+    tablespace_registry_->ReleaseTableSpace(table_id);
+  }
   FlushCatalogMetaPage();
   return DB_SUCCESS;
 }
@@ -323,6 +337,9 @@ dberr_t CatalogManager::DropIndex(const string &table_name, const string &index_
   indexes_.erase(idx_id);
   idx_map_it->second.erase(name_it);
   catalog_meta_->DeleteIndexMetaPage(buffer_pool_manager_, idx_id);
+  if (tablespace_registry_ != nullptr) {
+    tablespace_registry_->ReleaseIndexSpace(idx_id);
+  }
   FlushCatalogMetaPage();
   return DB_SUCCESS;
 }
@@ -343,7 +360,10 @@ dberr_t CatalogManager::LoadTable(const table_id_t table_id, const page_id_t pag
   TableMetadata::DeserializeFrom(meta_page->GetData(), meta);
   buffer_pool_manager_->UnpinPage(page_id, false);
   if (meta == nullptr) return DB_FAILED;
-  TableHeap *heap = TableHeap::Create(buffer_pool_manager_, meta->GetFirstPageId(), meta->GetSchema(), log_manager_,
+  BufferPoolManager *table_bpm = (tablespace_registry_ != nullptr)
+                                     ? tablespace_registry_->AcquireTableSpace(table_id, /*fresh=*/false)
+                                     : buffer_pool_manager_;
+  TableHeap *heap = TableHeap::Create(table_bpm, meta->GetFirstPageId(), meta->GetSchema(), log_manager_,
                                       lock_manager_);
   TableInfo *info = TableInfo::Create();
   info->Init(meta, heap);
@@ -368,7 +388,10 @@ dberr_t CatalogManager::LoadIndex(const index_id_t index_id, const page_id_t pag
     return DB_TABLE_NOT_EXIST;
   }
   IndexInfo *info = IndexInfo::Create();
-  info->Init(meta, table_it->second, buffer_pool_manager_);
+  BufferPoolManager *index_bpm = (tablespace_registry_ != nullptr)
+                                     ? tablespace_registry_->AcquireIndexSpace(index_id, /*fresh=*/false)
+                                     : buffer_pool_manager_;
+  info->Init(meta, table_it->second, index_bpm);
   std::string table_name = table_it->second->GetTableName();
   index_names_[table_name][meta->GetIndexName()] = index_id;
   indexes_[index_id] = info;
