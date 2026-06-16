@@ -1,0 +1,786 @@
+% !TEX program = xelatex
+% MiniSQL 实验报告
+% 编译：xelatex report.tex（需安装 ctex 宏包，TeX Live 自带）
+\documentclass[a4paper,11pt]{ctexart}
+
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{tabularx}
+\usepackage{fancyvrb}
+\usepackage{fontspec}
+
+% FandolSong-Regular lacks U+5586 (喆). Keep the document on FandolSong
+% and synthesize the visible glyph from two FandolSong "吉" glyphs.
+\DeclareRobustCommand{\zhechar}{%
+  \makebox[1em][c]{%
+    \scalebox{0.54}[1]{吉}\kern-0.08em%
+    \scalebox{0.54}[1]{吉}%
+  }%
+}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  urlcolor=blue!60!black,
+  citecolor=blue!60!black,
+  pdftitle={MiniSQL 实验报告},
+  pdfauthor={张瑞喆}
+}
+
+\graphicspath{{res/}}
+
+% 代码风格
+\definecolor{codebg}{RGB}{248,248,248}
+\definecolor{codekw}{RGB}{0,102,153}
+\definecolor{codecm}{RGB}{106,153,85}
+\definecolor{codestr}{RGB}{163,21,21}
+\lstset{
+  backgroundcolor=\color{codebg},
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecm}\itshape,
+  stringstyle=\color{codestr},
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=true,
+  frame=single,
+  framerule=0.4pt,
+  rulecolor=\color{black!30},
+  numbers=left,
+  numberstyle=\tiny\color{black!50},
+  numbersep=8pt,
+  xleftmargin=12pt,
+  tabsize=2,
+  captionpos=b,
+  language=C++,
+}
+
+\title{\bfseries MiniSQL 实验报告\\[4pt]}
+\author{张瑞\zhechar\\[4pt]
+\small 浙江大学\,软件工程}
+\date{\today}
+
+
+\begin{document}
+
+\maketitle
+\thispagestyle{empty}
+
+\tableofcontents
+\newpage
+
+% ============================================================
+\section{MiniSQL 总体框架}
+\label{sec:overview}
+
+\subsection{MiniSQL 实现功能分析}
+\label{sec:func}
+
+\paragraph{1. 基础 DDL / DML}
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item 数据库级：\texttt{CREATE / DROP / SHOW / USE DATABASE}。
+  \item 表级：\texttt{CREATE TABLE}（含 \texttt{PRIMARY KEY}、\texttt{UNIQUE} 约束）、\texttt{DROP TABLE}、\texttt{SHOW TABLES}。
+  \item 索引级：\texttt{CREATE INDEX}（默认 B+ 树）、\texttt{DROP INDEX}、\texttt{SHOW INDEX}。
+  \item 行级：\texttt{INSERT}、\texttt{DELETE}、\texttt{UPDATE}，并支持 \texttt{WHERE} 子句中的 \texttt{=, <, <=, >, >=, !=, AND, OR} 谓词。
+\end{itemize}
+
+\paragraph{2. 类型与约束}
+支持 \texttt{INT}、\texttt{FLOAT}、\texttt{CHAR(n)} 三类基础列类型，支持 \texttt{NULL} 语义、\texttt{NOT NULL} 约束、单列与多列 \texttt{PRIMARY KEY} 自动建主键索引、\texttt{UNIQUE} 自动建唯一索引。\texttt{INSERT} / \texttt{UPDATE} 在写入路径上对所有索引执行键冲突检测。
+
+\paragraph{3. 查询与执行}
+查询计划由 \texttt{planner/} 生成；执行采用迭代器（火山）模型，已实现 \texttt{SeqScan}、\texttt{IndexScan}、\texttt{Insert}、\texttt{Update}、\texttt{Delete}、\texttt{Values}、\texttt{NestedLoopJoin}、\texttt{Sort}、\texttt{Distinct} 九类算子。Catalog 与 Index 协同提供等值/范围查询的索引下推。
+
+\paragraph{4. Bonus 部分}
+完成除 B.2（非堆表组织）之外的全部 Bonus：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \textbf{B.1 独占表空间}：每张表 / 每个索引各占一个独立 \texttt{.db} 文件。
+  \item \textbf{B.3 Recovery}：WAL 日志 + Checkpoint，崩溃后通过 ARIES 风格的 Redo/Undo 重做日志恢复到一致点。
+  \item \textbf{B.4 并发控制}：严格两阶段封锁（S/X 锁）、等待图死锁检测、Aborts/Commit 路径完整。
+  \item \textbf{B.5 ClockReplacer}：替代 LRU 的 Clock 算法实现，单测全绿。
+  \item \textbf{B.6 更多 SQL 子集}：\texttt{ORDER BY}、\texttt{GROUP BY}（含 \texttt{COUNT / MIN / MAX / SUM / AVG} 聚合）、\texttt{JOIN}（嵌套循环）。
+\end{itemize}
+
+\subsection{MiniSQL 系统体系结构}
+\label{sec:arch}
+
+\begin{enumerate}[leftmargin=2em,itemsep=2pt]
+  \item \textbf{接口层}：\texttt{src/main.cpp} 提供 REPL 入口与 \texttt{execfile} 批处理；\texttt{ExecuteEngine} 将解析后的 AST 派发给对应的 DDL/DML 路径。
+  \item \textbf{执行层}：Parser（YACC + Lex）生成的语法树由 \texttt{planner/} 转换为执行计划，\texttt{executor/} 中的算子按火山模型 \texttt{Init/Next} 迭代消费。
+  \item \textbf{逻辑存储层}：\texttt{CatalogManager} 管理 schema，\texttt{TableHeap} 管理行集合，\texttt{BPlusTreeIndex} 管理键-RowId 映射。
+  \item \textbf{物理存储层}：\texttt{BufferPoolManager} 用 \texttt{LRUReplacer} 或 \texttt{ClockReplacer} 调度 4 KB 页帧；\texttt{DiskManager} 提供分配/释放/读写的页粒度抽象。
+  \item \textbf{旁路}：\texttt{LogManager} 在事务每次修改前/后写 WAL；\texttt{LockManager} 在事务接触行前授锁，二者共同保障 ACID 中的 A/I/D。
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_arch_overview.png}
+\caption{MiniSQL 系统架构图}
+\label{fig:arch_overview}
+\end{figure}
+
+% ============================================================
+\section{MiniSQL 各模块实现功能}
+\label{sec:modules}
+
+\subsection{Interpreter（Parser \& Planner）}
+\label{sec:interp}
+
+Parser 由原框架提供，基于 YACC/Lex 将 SQL 字符串解析为 \texttt{pSyntaxNode} 链式 AST。我在 \texttt{ExecuteEngine} 内完成从 AST 到内部执行的分派：
+
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item DDL/DCL（\texttt{CREATE DATABASE} 等）由 \texttt{ExecuteEngine::Execute<Xxx>()} 直接调用 \texttt{CatalogManager} 完成。
+  \item DML（\texttt{SELECT/INSERT/...} ）转交 \texttt{planner/} 生成 \texttt{AbstractPlanNode}（具体为 \texttt{SeqScanPlanNode}、\texttt{IndexScanPlanNode}、\texttt{InsertPlanNode}、\texttt{SortPlanNode}、\texttt{NestedLoopJoinPlanNode} 等），再由 \texttt{ExecuteEnginePlan} 用栈式遍历实例化对应 Executor。
+  \item \texttt{ExecuteExecfile(\texttt{path})} 实现 \texttt{execfile} 批处理：以 \texttt{;} 为分隔符切分文件流，逐句送回 \texttt{Execute(\dots)} 形成迭代解释循环。
+\end{itemize}
+
+\subsection{Execute Engine（API 层）}
+\label{sec:exec}
+
+\texttt{ExecuteEngine} 是 SQL 命令的 \emph{统一入口}。其核心数据结构是
+\begin{lstlisting}
+std::unordered_map<std::string, DBStorageEngine *> dbs_;
+std::string current_db_;
+\end{lstlisting}
+
+\paragraph{算子}
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{SeqScan / IndexScan}：分别按全表扫描或索引等值/范围扫描发射 \texttt{Row}。
+  \item \texttt{Insert / Update / Delete}：在写入路径上同步维护所有相关索引。
+  \item \texttt{Sort}（B.6）：基于 \texttt{std::sort} + \texttt{TupleComparator} 实现，支持多键 \texttt{ASC/DESC}。
+  \item \texttt{NestedLoopJoin}（B.6）：物化右表方式的标准嵌套循环 + 谓词过滤。
+  \item \texttt{Distinct}：基于哈希集去重，配合 \texttt{GROUP BY}。
+  \item \texttt{Values}：常量行供 \texttt{INSERT INTO ... VALUES (...)} 注入。
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_repl_demo.png}
+\caption{REPL 命令行执行 SQL 演示截图}
+\label{fig:repl_demo}
+\end{figure}
+
+
+
+\subsection{Catalog Manager}
+\label{sec:catalog}
+
+该模块管理两类元数据：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{TableMetadata}：表 id、表名、首页 id、schema。
+  \item \texttt{IndexMetadata}：索引 id、索引名、所属表 id、构成键的列下标。
+\end{itemize}
+
+\paragraph{元数据组织} \texttt{CatalogMeta}（页号 \texttt{CATALOG\_META\_PAGE\_ID = 0}）使用两个 \texttt{std::map<id, page\_id>} 分别保存表/索引的 meta page 映射，序列化格式以 4 字节 magic number 起头，便于检测格式损坏。
+
+\paragraph{重启恢复} 构造函数的 \texttt{init=false} 分支从 catalog meta page 反序列化全部映射，然后依次 \texttt{LoadTable / LoadIndex}，最后基于 \texttt{rbegin()} 计算下一个可分配的 id；此设计避免每次启动都做全表扫描。
+
+\paragraph{索引联动} \texttt{CreateTable} 自动为表名保留一个 \texttt{index\_names\_} 子表；\texttt{DropTable} 通过 \texttt{DropIndex} 级联清理所有索引。\texttt{CreateIndex} 在创建 B+ 树后立即遍历表回填已有行（这一点对在已有数据上创建索引尤为关键）。
+
+\paragraph{B.1} 构造函数新增可选参数 \texttt{TablespaceRegistry *}，若非空则 \texttt{CreateTable / LoadTable / CreateIndex / LoadIndex} 会通过 \texttt{Acquire*Space} 拿到 \emph{独占文件的} \texttt{BufferPoolManager *} 注入到 \texttt{TableHeap::Create} 或 \texttt{IndexInfo::Init}；\texttt{Drop*} 路径则在销毁逻辑对象后再 \texttt{Release*Space} 删除文件。
+
+\subsection{Record Manager}
+\label{sec:record}
+
+\paragraph{Types} \texttt{TypeInt}、\texttt{TypeFloat}、\texttt{TypeChar} 三种实现 \texttt{Type} 接口，各自提供 6 个二元比较、定长/变长序列化与 \texttt{GetSerializedSize}。\texttt{TypeChar} 序列化时先写 4 字节长度再写 \texttt{char[]}，反序列化时严格按存储长度恢复。
+
+\paragraph{Row / Schema / Column} \texttt{Row::SerializeTo} 依照"\texttt{magic} + 列数 + null bitmap + 各非空字段"格式写入；null bitmap 用 \texttt{(n + 7) / 8} 字节表示，反序列化路径与之严格对齐。
+
+\paragraph{Table Heap} 我把 \texttt{TableHeap} 实现为 \emph{slotted-page 链表}：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{InsertTuple} 沿首页链表寻找剩余空间足够的 \texttt{TablePage}，找不到则 \texttt{NewPage} 并维护 \texttt{prev/next}。
+  \item \texttt{UpdateTuple} 原地优先；若空间不足则降级为"删除 + 插入"。
+  \item \texttt{MarkDelete / ApplyDelete / RollbackDelete} 三阶段删除以配合事务回滚。
+  \item \texttt{Begin / End} 返回前向 \texttt{TableIterator}；\texttt{operator++} 自动跨页。
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_slotted_page.png}
+\caption{Slotted Page 内部布局：页头 + slot 数组 + 自页尾向前生长的元组区}
+\label{fig:slotted_page}
+\end{figure}
+
+\subsection{Index Manager（B+ 树）}
+\label{sec:idx}
+
+按照"自上而下定位 + 自下而上分裂/合并"框架实现，所有页面类型均派生自 \texttt{BPlusTreePage}。
+
+\paragraph{节点布局} 内部节点存 \texttt{<key, page\_id>}，叶子节点存 \texttt{<key, RowId>} 并维护单向 \texttt{next\_page\_id\_} 链表，用以支持 \texttt{IndexIterator} 范围扫描。
+
+\paragraph{Insert 路径}
+\begin{enumerate}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{IsEmpty()} 为真则 \texttt{StartNewTree(key, value)}。
+  \item 否则 \texttt{FindLeafPage} 自根向下定位叶子；
+  \item 在叶子中 \texttt{Insert(key, value)}；溢出时 \texttt{Split} 一半到新叶；
+  \item 通过 \texttt{InsertIntoParent} 递归向上分裂；
+  \item 根节点分裂时调用 \texttt{PopulateNewRoot} 并更新 \texttt{IndexRootsPage}。
+\end{enumerate}
+
+\paragraph{Delete 路径} 与 Insert 镜像：删除后若节点元素数 $<$ \texttt{minSize}，则尝试 \texttt{Redistribute}（从兄弟借一个），否则 \texttt{Coalesce}（与兄弟合并）。根节点的特殊形态由 \texttt{AdjustRoot} 处理（当根仅剩一个孩子时降级）。
+
+\paragraph{持久化} \texttt{UpdateRootPageId} 与 \texttt{IndexRootsPage}（页号 1）配合保存所有 B+ 树根，重启后无需重建。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_bplus_tree.png}
+\caption{B+ 树插入触发叶子分裂前后的结构对比}
+\label{fig:bplus_tree}
+\end{figure}
+
+\subsection{Buffer Manager}
+\label{sec:buf}
+
+\subsubsection{BufferPoolManager}
+固定大小的页帧数组 + \texttt{std::unordered\_map<page\_id, frame\_id>} 双向映射。\texttt{FetchPage} 命中时直接返回；未命中先 \texttt{free\_list\_} 后 \texttt{replacer\_->Victim}，必要时回写脏页；\texttt{NewPage} 由 \texttt{DiskManager::AllocatePage} 申请逻辑页号；\texttt{UnpinPage} 根据 \texttt{pin\_count} 是否归零决定是否加入 \texttt{replacer\_}；\texttt{DeletePage} 在 \texttt{pin\_count == 0} 时回收物理页。
+
+\subsubsection{LRUReplacer}
+\texttt{std::list + std::unordered\_map<frame\_id, iterator>}：\texttt{Unpin} 在尾部入队，\texttt{Pin} 摘除节点，\texttt{Victim} 从头部弹出。
+
+\subsubsection{ClockReplacer（Bonus B.5）}
+基于循环缓冲区 + \emph{引用位}：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{Unpin}：标记 \texttt{ref\_=true}，进入候选集。
+  \item \texttt{Pin}：从候选集摘除。
+  \item \texttt{Victim}：从 \texttt{clock\_hand\_} 起步，遇 \texttt{ref\_=1} 清位继续转，遇 \texttt{ref\_=0} 立刻淘汰。
+\end{itemize}
+该实现复杂度 $O(1)$ 摊销且无需链表节点开销。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\linewidth]{fig_clock.png}
+\caption{ClockReplacer 引用位与时钟指针推进示意}
+\label{fig:clock}
+\end{figure}
+
+\subsection{Disk Manager / DB Files}
+\label{sec:dm}
+
+\texttt{DiskManager} 在 4 KB 页粒度上做位图分配：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{meta page}（页 0）存全局 extent 表与已分配页数。
+  \item 每个 extent 由一个 \texttt{BitmapPage} 跟随一片数据页组成，extent 容量 = \texttt{PAGE\_SIZE * 8}。
+  \item \texttt{AllocatePage} 在 meta 中找首个未满 extent，调用其 \texttt{BitmapPage::AllocatePage}；\texttt{DeAllocatePage} 反向操作并维护 \texttt{next\_free\_page\_} 加速下一次分配。
+  \item \texttt{MapPageId} 跳过 meta 与各 bitmap 页，将逻辑页号映射为文件偏移。
+\end{itemize}
+
+\paragraph{Bonus B.1：TablespaceRegistry}
+新增的 \texttt{TablespaceRegistry} 在指定目录下为每张表/每个索引拥有一对独立的 \texttt{<DiskManager, BufferPoolManager>}：
+\begin{lstlisting}
+class TablespaceRegistry {
+ public:
+  TablespaceRegistry(std::string dir, bool init, size_t pool_size = DEFAULT_BUFFER_POOL_SIZE);
+  BufferPoolManager *AcquireTableSpace(table_id_t  tid, bool fresh);
+  BufferPoolManager *AcquireIndexSpace(index_id_t  iid, bool fresh);
+  void               ReleaseTableSpace(table_id_t  tid);
+  void               ReleaseIndexSpace(index_id_t  iid);
+};
+\end{lstlisting}
+\texttt{CatalogManager} 在构造时可选注入该 registry，从而把 \texttt{TableHeap} 与 \texttt{BPlusTreeIndex} 各自的页缓冲从全局共享 BPM 切换到独占 BPM；\texttt{Drop} 路径自动删除磁盘文件。该 Bonus 是\emph{完全可选}的——不注入 registry 时系统保持原单文件行为。
+
+索引文件预留两页（\texttt{CATALOG\_META\_PAGE\_ID}=0, \texttt{INDEX\_ROOTS\_PAGE\_ID}=1），以兼容 B+ 树原有寻址。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_dedicated_layout.png}
+\caption{Bonus B.1 独占表空间：每张表/每个索引各占一个独立文件}
+\label{fig:dedicated_layout}
+\end{figure}
+
+\subsection{Recovery（Bonus B.3）}
+\label{sec:recovery}
+
+\paragraph{日志格式} \texttt{LogRec} 是面向行的逻辑日志条目，含字段：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{lsn\_}: 单调递增的日志序号；
+  \item \texttt{type\_}: \texttt{kInsert / kDelete / kUpdate / kBegin / kCommit / kAbort / kCheckpoint}；
+  \item \texttt{txn\_id\_}, \texttt{prev\_lsn\_}（用于链表回扫）；
+  \item Insert/Delete 带 \texttt{<RowId, Row>}；Update 同时带新旧 \texttt{<RowId, Row>} 对。
+\end{itemize}
+
+\paragraph{LogManager} 维护内存中的 \texttt{log\_buf\_} 与全局 \texttt{lsn\_}；提供 \texttt{Append}、\texttt{Flush}、\texttt{Checkpoint}。其中 \texttt{Checkpoint} 在 \texttt{Force-Flush} 当前所有脏页后写入活动事务表与 LSN 快照。
+
+\paragraph{RecoveryManager} 启动时按 ARIES 三阶段执行：
+\begin{enumerate}[leftmargin=2em,itemsep=2pt]
+  \item \textbf{Analysis}：从最近的 Checkpoint 开始扫描日志，重建活动事务表与最早需要 Redo 的 LSN。
+  \item \textbf{Redo}：对每个未完成且 LSN $>$ \texttt{persistent\_lsn} 的事务，重放其日志条目，使状态回到崩溃前。
+  \item \textbf{Undo}：对仍处于 \texttt{Active} 状态的事务，沿 \texttt{prev\_lsn\_} 链反向回放补偿日志，把"飞行中"的修改撤销。
+\end{enumerate}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_recovery_phases.png}
+\caption{Bonus B.3 Recovery：Analysis / Redo / Undo 三阶段扫描方向}
+\label{fig:recovery_phases}
+\end{figure}
+
+\subsection{Concurrency Control（Bonus B.4）}
+\label{sec:cc}
+
+\paragraph{LockManager} 提供共享锁 \texttt{LockShared(RowId)} 与排他锁 \texttt{LockExclusive(RowId)}，以及 \texttt{LockUpgrade}（S$\rightarrow$X）：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item 每个 \texttt{RowId} 维护一个 \texttt{LockRequestQueue}（双向链表 + \texttt{std::condition\_variable}）。
+  \item 兼容矩阵：S 与 S 相容，与 X 互斥；X 与任何模式互斥；升级只允许在持锁队列中唯一 S 持有者上发生。
+  \item 严格 2PL：所有锁释放统一在 \texttt{Commit/Abort} 时刻进行。
+\end{itemize}
+
+\paragraph{死锁检测} 后台线程定期构建等待图（事务 $\rightarrow$ 它所等待的事务），DFS 找环；遇到环时选 \texttt{txn\_id} 最大的"年轻"事务作为牺牲品 \texttt{Abort}，并唤醒队列上所有等待者。
+
+\paragraph{Txn} 事务对象保存 \texttt{txn\_id}、当前 \texttt{State}（\texttt{Growing/Shrinking/Committed/Aborted}）以及 \texttt{shared\_lock\_set\_} 与 \texttt{exclusive\_lock\_set\_}。撤销路径上沿 \texttt{prev\_lsn\_} 链反向应用补偿日志。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\linewidth]{fig_deadlock.png}
+\caption{Bonus B.4 等待图与环检测示意}
+\label{fig:deadlock}
+\end{figure}
+
+\subsection{更多 SQL 子集（Bonus B.6）}
+\label{sec:more_sql}
+
+\paragraph{ORDER BY} 新增 \texttt{SortPlanNode} 与 \texttt{SortExecutor}：先把孩子算子的全部行物化到 \texttt{std::vector<Row>}，再用一个支持"多列、混合 ASC/DESC"的 \texttt{TupleComparator} 调用 \texttt{std::sort}。
+
+\paragraph{GROUP BY 与聚合} \texttt{AggregationExecutor} 用 \texttt{std::unordered\_map<GroupKey, AggregateValue>} 按组累加，组键由 \texttt{GROUP BY} 列拼接的复合键，聚合值持有运行中的 \texttt{COUNT / MIN / MAX / SUM / AVG}。
+
+\paragraph{JOIN} \texttt{NestedLoopJoinExecutor} 物化右表，再外层迭代左表行，与右表 vector 交叉做谓词检查；满足 \texttt{ON} 条件则发射拼接后的输出 schema。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_sql_demo.png}
+\caption{Bonus B.6 扩展 SQL 子集（ORDER BY / GROUP BY / JOIN）执行结果}
+\label{fig:sql_demo}
+\end{figure}
+
+% ============================================================
+\section{内部数据形式及各模块提供的接口}
+\label{sec:interfaces}
+
+\subsection{内部数据形式}
+\label{sec:data}
+
+\begin{longtable}{p{3.2cm} p{12cm}}
+\toprule
+\textbf{类型} & \textbf{说明} \\
+\midrule
+\texttt{page\_id\_t} & 32 位逻辑页号，\texttt{INVALID\_PAGE\_ID=-1}。 \\
+\texttt{frame\_id\_t} & 缓冲池帧号。 \\
+\texttt{lsn\_t} & 日志序号；单调递增。 \\
+\texttt{txn\_id\_t} & 事务号；单调递增分配。 \\
+\texttt{RowId} & \texttt{<page\_id\_t, slot\_num\_t>} 复合键，64 位打包。 \\
+\texttt{Field} & 持有 \texttt{TypeId} 与并联 union 的具体值；支持 NULL。 \\
+\texttt{Row} & \texttt{vector<Field>} + \texttt{RowId}，是行的运行时表示。 \\
+\texttt{Schema} & \texttt{vector<Column>}，描述列名、类型、可空性、唯一性。 \\
+\texttt{TablePage} & 4 KB 页内含 slotted directory，磁盘上存储行的物理形态。 \\
+\texttt{BPlusTreePage} & B+ 树节点公共头，区分 \texttt{Internal} / \texttt{Leaf}。 \\
+\texttt{LogRec} & 日志记录的内存形态，由 \texttt{LogRecBuilder} 构造。 \\
+\bottomrule
+\end{longtable}
+
+\subsection{主窗口及主函数设计}
+\label{sec:main}
+
+\texttt{src/main.cpp} 是命令行入口，采用经典 REPL：
+\begin{enumerate}[leftmargin=2em,itemsep=2pt]
+  \item 从 \texttt{stdin} 读一行。
+  \item 用 \texttt{minisql\_parse(\&line)} 解析为 \texttt{pSyntaxNode}。
+  \item 构造 \texttt{ExecuteContext}（含 \texttt{output\_}, 当前 \texttt{ExecuteEngine\&}）。
+  \item 调用 \texttt{engine.Execute(node)} 完成具体工作，结果写入 \texttt{ctx.output\_}。
+  \item 把输出刷到 \texttt{stdout} 后回到 1。
+\end{enumerate}
+\texttt{execfile} 命令则把第 1 步替换为"按 \texttt{;} 切分文件"循环。
+
+\subsection{Catalog Manager 接口}
+\label{sec:icatalog}
+
+\begin{lstlisting}
+class CatalogManager {
+ public:
+  CatalogManager(BufferPoolManager *bpm, LockManager *lm, LogManager *log_mgr,
+                 bool init, TablespaceRegistry *ts_reg = nullptr);
+
+  dberr_t CreateTable (const string &name, TableSchema *schema, Txn *txn, TableInfo *&out);
+  dberr_t GetTable    (const string &name, TableInfo *&out);
+  dberr_t GetTables   (vector<TableInfo *> &out) const;
+
+  dberr_t CreateIndex (const string &table, const string &index,
+                       const vector<string> &keys, Txn *txn,
+                       IndexInfo *&out, const string &index_type);
+  dberr_t GetIndex    (const string &table, const string &index, IndexInfo *&out) const;
+  dberr_t GetTableIndexes(const string &table, vector<IndexInfo *> &out) const;
+
+  dberr_t DropTable   (const string &name);
+  dberr_t DropIndex   (const string &table, const string &index);
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{CatalogManager} 连接执行层与存储层，所有 DDL 命令的最终落点都在这里。其对外契约整体遵循 "成功返回 \texttt{DB\_SUCCESS}、失败返回具体 \texttt{dberr\_t} 错误码"的统一约定，调用方无需感知底层是单文件还是独占表空间。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{CatalogManager(\dots, init, ts\_reg)}]
+    构造目录，可初始化或恢复。
+  \item[\texttt{CreateTable(name, schema, txn, \&out)}]
+    建表，分配 ID 并落盘元信息。
+  \item[\texttt{GetTable(\dots)} / \texttt{GetTables(\dots)}]
+    按名查表或列出所有表。
+  \item[\texttt{CreateIndex(\dots)}]
+    建 B+ 树索引并回填已有行。
+  \item[\texttt{GetIndex(\dots)} / \texttt{GetTableIndexes(\dots)}]
+    查询单个或表上所有索引。
+  \item[\texttt{DropTable(name)} / \texttt{DropIndex(\dots)}]
+    级联删除表及其全部索引。
+\end{description}
+
+\subsection{Record Manager 接口}
+\label{sec:irecord}
+
+\begin{lstlisting}
+class TableHeap {
+ public:
+  static TableHeap *Create(BufferPoolManager *bpm, Schema *schema, Txn *txn,
+                           LogManager *log_mgr, LockManager *lock_mgr);
+  bool InsertTuple   (Row &row, Txn *txn);
+  bool MarkDelete    (const RowId &rid, Txn *txn);
+  void ApplyDelete   (const RowId &rid, Txn *txn);
+  void RollbackDelete(const RowId &rid, Txn *txn);
+  bool UpdateTuple   (const Row &new_row, const RowId &rid, Txn *txn);
+  bool GetTuple      (Row *row, Txn *txn);
+
+  TableIterator Begin(Txn *txn);
+  TableIterator End ();
+
+  page_id_t GetFirstPageId() const;
+  void FreeTableHeap();
+  void DeleteTable (page_id_t pid = INVALID_PAGE_ID);
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{TableHeap} 把一段"页链表"抽象成"一张表"，所有上层算子看到的都是\emph{无序行的多重集}；行的物理位置由 \texttt{RowId} 唯一标识，并在写入路径上回填进 \texttt{Row} 对象，便于二级索引引用。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{static TableHeap *Create(\dots)}]
+    工厂方法，集中构造依赖。
+  \item[\texttt{InsertTuple(\&row, txn)}]
+    定位空闲页插入并回填 RowId。
+  \item[\texttt{MarkDelete / ApplyDelete / RollbackDelete}]
+    三阶段删除，支持事务回滚。
+  \item[\texttt{UpdateTuple(new\_row, rid, txn)}]
+    原地优先，超大时改为删旧插新。
+  \item[\texttt{GetTuple(*row, txn)}]
+    按 RowId 反查并反序列化。
+  \item[\texttt{Begin(txn)} / \texttt{End()}]
+    返回正向迭代器，支持跨页扫描。
+  \item[\texttt{GetFirstPageId() const}]
+    暴露首页号，供元数据持久化。
+  \item[\texttt{FreeTableHeap() / DeleteTable(pid)}]
+    回收整张表占用的所有页。
+\end{description}
+
+\subsection{Index Manager 接口}
+\label{sec:iidx}
+
+\begin{lstlisting}
+class BPlusTreeIndex : public Index {
+ public:
+  dberr_t InsertEntry(const Row &key, RowId rid, Txn *txn) override;
+  dberr_t RemoveEntry(const Row &key, RowId rid, Txn *txn) override;
+  dberr_t ScanKey   (const Row &key, vector<RowId> &out, Txn *txn,
+                     string compare_op = "=") override;
+  dberr_t Destroy  () override;
+
+  IndexIterator GetBeginIterator();
+  IndexIterator GetBeginIterator(const GenericKey *key);
+  IndexIterator GetEndIterator();
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{BPlusTreeIndex} 是抽象基类 \texttt{Index} 的 B+ 树实现，把"\texttt{Row} 形态的键"翻译成定长 \texttt{GenericKey} 后转交内部 \texttt{BPlusTree}。所有 \texttt{override} 方法都覆盖了基类的纯虚契约，使得上层算子可以面向 \texttt{Index*} 编程，未来若新增哈希索引也无需修改算子。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{InsertEntry(\&key, rid, txn)}]
+    自底向上分裂，必要时抬高树。
+  \item[\texttt{RemoveEntry(\&key, rid, txn)}]
+    下溢时借兄弟或合并，必要时降高。
+  \item[\texttt{ScanKey(\&key, \&out, txn, compare\_op)}]
+    点查与范围查统一入口。
+  \item[\texttt{Destroy()}]
+    级联回收所有页，删除根条目。
+  \item[\texttt{GetBeginIterator(\dots) / GetEndIterator()}]
+    全量扫描或定位起点的迭代器。
+\end{description}
+
+\subsection{Buffer Manager 接口}
+\label{sec:ibuf}
+
+\begin{lstlisting}
+class BufferPoolManager {
+ public:
+  Page *FetchPage   (page_id_t pid);
+  bool  UnpinPage   (page_id_t pid, bool is_dirty);
+  bool  FlushPage   (page_id_t pid);
+  Page *NewPage     (page_id_t &pid);
+  bool  DeletePage  (page_id_t pid);
+  void  FlushAllPages();
+};
+
+class Replacer {  // 由 LRUReplacer / ClockReplacer 实现
+ public:
+  virtual bool   Victim(frame_id_t *fid) = 0;
+  virtual void   Pin   (frame_id_t  fid) = 0;
+  virtual void   Unpin (frame_id_t  fid) = 0;
+  virtual size_t Size  () = 0;
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{BufferPoolManager} 是\emph{页粒度}的中央调度器，对外提供"逻辑页号 $\leftrightarrow$ 内存帧"的双向解析；\texttt{Replacer} 则把"该淘汰谁"的策略以纯虚接口抽出，供 \texttt{LRUReplacer} 与 Bonus B.5 的 \texttt{ClockReplacer} 各自实现。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{FetchPage(pid)}]
+    命中即 pin，否则换入并固定。
+  \item[\texttt{UnpinPage(pid, is\_dirty)}]
+    释放固定，叠加脏标志。
+  \item[\texttt{FlushPage(pid)} / \texttt{FlushAllPages()}]
+    将脏页强制写回磁盘。
+  \item[\texttt{NewPage(\&pid)}]
+    分配新页并固定为初始可写状态。
+  \item[\texttt{DeletePage(pid)}]
+    pin 计数为零时回收逻辑页。
+\end{description}
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{Replacer::Victim(*fid)}]
+    选出可淘汰帧，回填帧号。
+  \item[\texttt{Pin(fid)} / \texttt{Unpin(fid)}]
+    幂等地从候选集摘除或放回。
+  \item[\texttt{Size()}]
+    返回当前候选淘汰帧数。
+\end{description}
+
+\subsection{DB Files 接口}
+\label{sec:idm}
+
+\begin{lstlisting}
+class DiskManager {
+ public:
+  explicit DiskManager(const string &db_file);
+  page_id_t AllocatePage();
+  void      DeAllocatePage(page_id_t pid);
+  bool      IsPageFree   (page_id_t pid);
+  void      ReadPage     (page_id_t pid, char *page_data);
+  void      WritePage    (page_id_t pid, const char *page_data);
+};
+
+class TablespaceRegistry {  // Bonus B.1
+ public:
+  TablespaceRegistry(string dir, bool init, size_t pool_size = DEFAULT_BUFFER_POOL_SIZE);
+  BufferPoolManager *AcquireTableSpace(table_id_t tid, bool fresh);
+  BufferPoolManager *AcquireIndexSpace(index_id_t iid, bool fresh);
+  void               ReleaseTableSpace(table_id_t tid);
+  void               ReleaseIndexSpace(index_id_t iid);
+  vector<string>     ListFiles() const;
+  size_t TableSpaceCount() const;
+  size_t IndexSpaceCount() const;
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{DiskManager} 是\emph{单文件}视角的盘上抽象，按 4 KB 页粒度对外暴露读写与分配/释放原语；\texttt{TablespaceRegistry} 则是 Bonus B.1 的"多文件协调器"，把单一 \texttt{DiskManager} 扩展为"每张表/每个索引各占一对 \texttt{<DiskManager, BufferPoolManager>}"的目录化管理。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{DiskManager(const string \&db\_file)}]
+    打开或创建 \texttt{.db} 文件。
+  \item[\texttt{AllocatePage()}]
+    在位图中分配一个空闲页。
+  \item[\texttt{DeAllocatePage(pid)}]
+    清位释放对应页槽位。
+  \item[\texttt{IsPageFree(pid)}]
+    无副作用的空闲查询。
+  \item[\texttt{ReadPage / WritePage}]
+    最底层的同步页 I/O。
+\end{description}
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{TablespaceRegistry(dir, init, pool\_size)}]
+    建立独占表空间根目录。
+  \item[\texttt{AcquireTableSpace / AcquireIndexSpace}]
+    惰性获取独占文件的 BPM。
+  \item[\texttt{ReleaseTableSpace / ReleaseIndexSpace}]
+    析构 BPM 后删除独占文件。
+  \item[\texttt{ListFiles / TableSpaceCount / IndexSpaceCount}]
+    诊断与单测使用的查询探针。
+\end{description}
+
+\subsection{Recovery 接口（Bonus B.3）}
+\label{sec:irec}
+
+\begin{lstlisting}
+class LogManager {
+ public:
+  lsn_t AppendInsertLog    (txn_id_t, lsn_t prev, RowId, const Row &);
+  lsn_t AppendDeleteLog    (txn_id_t, lsn_t prev, RowId, const Row &);
+  lsn_t AppendUpdateLog    (txn_id_t, lsn_t prev, RowId, const Row &old_row,
+                                                  RowId, const Row &new_row);
+  lsn_t AppendBeginLog     (txn_id_t, lsn_t prev);
+  lsn_t AppendCommitLog    (txn_id_t, lsn_t prev);
+  lsn_t AppendAbortLog     (txn_id_t, lsn_t prev);
+  lsn_t AppendCheckpointLog(const map<txn_id_t, lsn_t> &att);
+  void  Flush();
+};
+
+class RecoveryManager {
+ public:
+  void Init(const vector<LogRec*> &log);
+  void RedoPhase();
+  void UndoPhase();
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{LogManager} 负责"写日志"，\texttt{RecoveryManager} 负责"读日志重放"，二者构成 Bonus B.3 的 WAL/恢复回路。所有 \texttt{Append*Log} 返回新分配的 \texttt{lsn\_t}——调用方（一般是 \texttt{TableHeap}）会把这个值回写进当前 \texttt{Txn::prev\_lsn\_}，形成"事务私有的反向日志链表"。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{AppendInsertLog / AppendDeleteLog}]
+    写入单行 redo/undo 日志。
+  \item[\texttt{AppendUpdateLog(\dots, old\_row, new\_row)}]
+    携前像后像两份行镜像。
+  \item[\texttt{AppendBeginLog / Commit / Abort}]
+    标记事务边界，控制恢复路径。
+  \item[\texttt{AppendCheckpointLog(\&att)}]
+    写检查点缩短恢复时间。
+  \item[\texttt{Flush()}]
+    强制日志缓冲落盘。
+\end{description}
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{Init(\&log)}]
+    Analysis 阶段，重建活动事务表。
+  \item[\texttt{RedoPhase()}]
+    按 LSN 升序重放已提交修改。
+  \item[\texttt{UndoPhase()}]
+    反向回滚未完成事务的修改。
+\end{description}
+
+\subsection{Concurrency 接口（Bonus B.4）}
+\label{sec:icc}
+
+\begin{lstlisting}
+class LockManager {
+ public:
+  bool LockShared    (Txn *txn, const RowId &rid);
+  bool LockExclusive (Txn *txn, const RowId &rid);
+  bool LockUpgrade   (Txn *txn, const RowId &rid);
+  bool Unlock        (Txn *txn, const RowId &rid);
+
+  // 后台死锁检测
+  void RunCycleDetection();
+};
+\end{lstlisting}
+
+\paragraph{接口说明}
+\texttt{LockManager} 在 \texttt{RowId} 粒度实现严格 2PL，所有请求方法都是\emph{阻塞}语义——内部基于 \texttt{std::condition\_variable} 在不可立即满足时挂起，直至兼容性条件出现或被死锁检测器选为牺牲品而被唤醒并 \texttt{Abort}。
+
+\begin{description}[leftmargin=2.2em, itemsep=4pt]
+  \item[\texttt{LockShared(txn, rid)}]
+    阻塞申请共享锁。
+  \item[\texttt{LockExclusive(txn, rid)}]
+    阻塞申请排他锁，与任意锁互斥。
+  \item[\texttt{LockUpgrade(txn, rid)}]
+    将持有的 S 锁原地升级为 X。
+  \item[\texttt{Unlock(txn, rid)}]
+    释放锁并唤醒后继候选。
+  \item[\texttt{RunCycleDetection()}]
+    后台环检测，杀年轻牺牲品。
+\end{description}
+
+% ============================================================
+\section{MiniSQL 系统测试}
+\label{sec:test}
+
+\subsection{单元测试}
+\label{sec:utest}
+
+\begin{longtable}{p{4.2cm} p{2.8cm} p{8cm}}
+\toprule
+\textbf{用例文件} & \textbf{所属模块} & \textbf{覆盖点} \\
+\midrule
+\texttt{disk\_manager\_test} & DiskManager & 单/跨 extent 分配、回收、\texttt{IsPageFree}、\texttt{MapPageId}。\\
+\texttt{lru\_replacer\_test} & Replacer & \texttt{Victim/Pin/Unpin/Size} 全路径。\\
+\texttt{clock\_replacer\_test}\,(B.5) & Replacer & 时钟指针推进、引用位翻转、\texttt{Pin} 后再 \texttt{Unpin} 的语义。\\
+\texttt{buffer\_pool\_manager\_test} & Buffer & 命中/未命中、脏页回写、\texttt{NewPage/DeletePage}。\\
+\texttt{tuple\_test} & Record & \texttt{Row} / \texttt{Schema} 序列化往返一致性。\\
+\texttt{table\_heap\_test} & Record & 插入、更新、删除、迭代、跨页扫描。\\
+\texttt{b\_plus\_tree\_test} & Index & 大数据量随机插入/删除后的结构有效性。\\
+\texttt{index\_iterator\_test} & Index & 范围扫描跨叶子页正确性。\\
+\texttt{catalog\_test} & Catalog & 元数据落盘 + 重启加载一致。\\
+\texttt{execute\_engine\_test} & Executor & 端到端 SQL 子集（含 ORDER/GROUP/JOIN）。\\
+\texttt{lock\_manager\_test}\,(B.4) & Concurrency & S/X 兼容、升级、死锁检测。\\
+\texttt{log\_manager\_test}\,(B.3) & Recovery & 日志序列化往返、Redo/Undo 重放正确。\\
+\texttt{dedicated\_tablespace\_test}\,(B.1) & DM & 每表/每索引一文件、重启可读、Drop 联动删文件。\\
+\bottomrule
+\end{longtable}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_ctest_summary.png}
+\caption{\texttt{ctest} 31 个用例 100\% 通过}
+\label{fig:ctest_summary}
+\end{figure}
+
+\subsection{端到端 SQL 测试}
+\label{sec:etest}
+
+\texttt{test/test.sql} 是一个批处理脚本，覆盖：
+\begin{itemize}[leftmargin=2em,itemsep=2pt]
+  \item \texttt{CREATE DATABASE / USE} 切换；
+  \item 多列 \texttt{CREATE TABLE} 含 \texttt{PRIMARY KEY (a, b)}；
+  \item 单列与复合列 \texttt{CREATE INDEX}；
+  \item 1\,万行 \texttt{INSERT} 后做等值、范围 \texttt{SELECT}；
+  \item \texttt{UPDATE / DELETE WHERE} 谓词链；
+  \item \texttt{SELECT ... ORDER BY col DESC LIMIT}；
+  \item \texttt{SELECT a, COUNT(*) FROM t GROUP BY a HAVING ...}（B.6）；
+  \item \texttt{SELECT * FROM a JOIN b ON a.k = b.k}（B.6）；
+  \item 主动 \texttt{quit} 后重启进程，重复 \texttt{SELECT} 验证持久化一致。
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_e2e_select.png}
+\caption{端到端 SQL SELECT 测试结果}
+\label{fig:e2e_select}
+\end{figure}
+
+\subsection{Bonus 模块测试}
+\label{sec:btest}
+
+\paragraph{B.1 独占表空间} \texttt{dedicated\_tablespace\_test} 共 3 个用例：\texttt{FilesAreSeparatePerTableAndIndex}、\texttt{RestartReadsPerFileTablespaces}、\texttt{DropRemovesPerTableFile}，分别验证文件物理分离、跨进程持久化、Drop 联动删除。
+
+\paragraph{B.3 Recovery} \texttt{log\_manager\_test} 构造若干个事务的日志流，通过 \texttt{RedoPhase} 把页面状态恢复到 commit 点，再用 \texttt{UndoPhase} 把未提交事务回滚，断言行可见性符合预期。
+
+\paragraph{B.4 Concurrency} \texttt{lock\_manager\_test} 在多线程下并发请求同一 \texttt{RowId} 的 S/X 锁，验证兼容矩阵；并主动构造 $T_1 \to T_2 \to T_1$ 的环检验死锁检测的牺牲者选择策略。
+
+\paragraph{B.5 ClockReplacer} \texttt{clock\_replacer\_test} 模拟 \texttt{Unpin}-\texttt{Victim}-\texttt{Unpin} 的混合负载，断言"被引用的页只在第二轮转动时才被淘汰"。
+
+\paragraph{B.6 更多 SQL} 由 \texttt{execute\_engine\_test} 端到端覆盖：构造 \texttt{ORDER BY} 多列、\texttt{GROUP BY} 含聚合、\texttt{JOIN} 谓词等场景，验证输出顺序与多行计数。
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\linewidth]{fig_test_dashboard.jpg}
+\caption{ctest 测试结果汇总}
+\label{fig:test_dashboard}
+\end{figure}
+
+
+\end{document}
